@@ -276,7 +276,11 @@ impl ChildSession {
         loop {
             bytes.clear();
             let count = (&mut self.output)
-                .take(spec.max_frame_bytes as u64 + 1)
+                .take(
+                    u64::try_from(spec.max_frame_bytes)
+                        .map_err(|_| SessionFailure::Sent)?
+                        .saturating_add(1),
+                )
                 .read_until(b'\n', &mut bytes)
                 .map_err(|_| SessionFailure::Sent)?;
             if count == 0 || bytes.last() != Some(&b'\n') || bytes.len() > spec.max_frame_bytes {
@@ -326,8 +330,7 @@ impl Drop for ChildSession {
                 // kill it and collect — reaping after a kill is bounded, so
                 // teardown never waits on a wedged child.
                 _ => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
+                    super::terminate_and_reap(&mut self.child);
                     break;
                 }
             }

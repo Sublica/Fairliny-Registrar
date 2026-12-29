@@ -56,8 +56,7 @@ impl NativeSpec {
             deadline,
         );
         if result.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
+            super::terminate_and_reap(&mut child);
         }
         result
     }
@@ -85,7 +84,9 @@ fn discover(
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .spawn(move || {
-            let _ = tx.send(exchange(stdin, stdout, input, rpc, &pointer, limit));
+            let _timed_out = tx
+                .send(exchange(stdin, stdout, input, rpc, &pointer, limit))
+                .is_err();
         })
         .map_err(|_| anyhow!("flr_catalog_unavailable"))?;
     let catalog = rx
@@ -116,7 +117,7 @@ fn exchange(
     stdin
         .write_all(input.as_bytes())
         .map_err(|_| anyhow!("flr_catalog_unavailable"))?;
-    let mut output = BufReader::new(stdout.take(limit as u64 + 1));
+    let mut output = BufReader::new(stdout.take(u64::try_from(limit)?.saturating_add(1)));
     let mut bytes = Vec::new();
     let document = if rpc {
         // Notifications share the reply's byte budget; a stream of tiny

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(test)]
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -443,12 +444,15 @@ impl HttpService {
         };
         let session = session.filter(|session| !session.is_empty());
         if status != 200 {
-            if let Some(session) = session.as_deref() {
-                let _ = connector_close_session(
+            if let Some(session) = session.as_deref()
+                && connector_close_session(
                     &self.probe_identity,
                     session,
                     definition.protocol_revision,
-                );
+                )
+                .is_err()
+            {
+                crate::lifecycle::cleanup_diagnostic("probe session close failed");
             }
             return false;
         }
@@ -532,8 +536,12 @@ impl Drop for HttpService {
                 break;
             }
         }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if self
+            .thread
+            .take()
+            .is_some_and(|thread| thread.join().is_err())
+        {
+            crate::lifecycle::cleanup_diagnostic("listener join failed");
         }
         cleanup_discovery_generation(&self.discovery_path, &self.generation);
     }
@@ -685,7 +693,8 @@ impl ConnectionCounter {
 /// Wake a blocking accept: one short connection the loop discards on its
 /// stop check. Callers retry it — a dropped wake cannot strand the loop.
 fn wake_listener(address: SocketAddr) {
-    let _ = TcpStream::connect_timeout(&address, Duration::from_millis(100));
+    let _listener_unavailable =
+        TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err();
 }
 
 /// The session-bound caller attributes, keyed by declared attribute name.
@@ -785,7 +794,9 @@ where
                     .name("flr-request".to_owned())
                     .spawn(move || {
                         let permit = ConnectionPermit::new(&request_service.connections);
-                        let _ = handle_connection(stream, &request_service, permit);
+                        if handle_connection(stream, &request_service, permit).is_err() {
+                            crate::lifecycle::cleanup_diagnostic("connection failed");
+                        }
                     })
                     .is_err()
                 {
@@ -2110,7 +2121,7 @@ fn cleanup_discovery_generation(path: &Path, generation: &str) {
         })
         .is_some_and(|observed| observed == generation);
     if owned {
-        let _ = fs::remove_file(path);
+        crate::lifecycle::remove_residue_file(path);
     }
 }
 

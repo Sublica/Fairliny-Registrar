@@ -16,3 +16,20 @@ mod native;
 
 pub use in_process::InProcessBackend;
 pub use native::{NativeBackend, NativeSpec, REQUEST_PLACEHOLDER};
+
+// A natural exit may race a timeout. Recheck before treating a kill error
+// as a failure, and never block Drop waiting on a child we could not stop.
+fn terminate_and_reap(child: &mut std::process::Child) {
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+    if child.kill().is_err() {
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            crate::lifecycle::cleanup_diagnostic("backend termination failed");
+        }
+        return;
+    }
+    if child.wait().is_err() {
+        crate::lifecycle::cleanup_diagnostic("backend reap failed");
+    }
+}

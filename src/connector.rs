@@ -316,8 +316,9 @@ fn run(args: &[String], options: &ConnectorOptions<'_>) -> Result<(), ()> {
     }
     if let Ok(guard) = session.lock()
         && let Some(session_id) = guard.id.as_deref()
+        && connector_close_session(&discovery, session_id, &guard.protocol_revision).is_err()
     {
-        let _ = connector_close_session(&discovery, session_id, &guard.protocol_revision);
+        crate::lifecycle::cleanup_diagnostic("session close failed");
     }
     result
 }

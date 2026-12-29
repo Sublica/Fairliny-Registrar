@@ -350,7 +350,7 @@ fn service_lease_evidence(generation: Option<&str>, endpoint: &str) -> transport
         // file still says is a dead holder's leftover — reclaim it
         // under the marker and report the holder unrecorded.
         Ok(()) => {
-            let _ = fs::remove_file(root.join(HOLDER_RECORD_FILE));
+            remove_residue_file(&root.join(HOLDER_RECORD_FILE));
             HolderEvidence::Unknown
         }
         Err(error) if lock_contended(&error) => {
@@ -532,7 +532,7 @@ fn closing_lease_observation(
                 Ok(observed) => observed,
                 Err(_) => return Inconclusive,
             };
-            let _ = fs::remove_file(root.join(HOLDER_RECORD_FILE));
+            remove_residue_file(&root.join(HOLDER_RECORD_FILE));
             match observed {
                 None if proven_record.is_none() => Consistent,
                 _ => Changed,
@@ -833,11 +833,11 @@ fn clean_stale_foreign_discovery() {
     }
     // The slot was free, so the record a dead holder left behind is
     // residue — erase it under the marker.
-    let _ = fs::remove_file(root.join(HOLDER_RECORD_FILE));
+    remove_residue_file(&root.join(HOLDER_RECORD_FILE));
     if foreign_discovery_published()
         && let Ok(path) = transport::discovery_path_read_only()
     {
-        let _ = fs::remove_file(path);
+        remove_residue_file(&path);
     }
 }
 /// The published document's readiness verdict, kept whole so a peer
@@ -1029,6 +1029,17 @@ struct ServiceLease {
     holder: Option<fs::File>,
 }
 
+pub(crate) fn cleanup_diagnostic(reason: &str) {
+    use std::io::Write;
+    let _stderr_closed = writeln!(std::io::stderr(), "flr: {reason}").is_err();
+}
+
+pub(crate) fn remove_residue_file(path: &Path) {
+    if fs::remove_file(path).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound) {
+        cleanup_diagnostic("state residue cleanup failed");
+    }
+}
+
 impl Drop for ServiceLease {
     fn drop(&mut self) {
         // The marker serializes the whole release against every probe
@@ -1037,8 +1048,12 @@ impl Drop for ServiceLease {
         // successor probing the handoff can never meet the slot taken
         // while the departed record lease is still contended. A marker
         // that cannot be taken still leaves the release ordered.
-        let _marker = maintenance_marker(&self.root).ok();
-        let _ = fs::remove_file(self.root.join(HOLDER_RECORD_FILE));
+        let marker = maintenance_marker(&self.root);
+        if marker.is_ok() {
+            remove_residue_file(&self.root.join(HOLDER_RECORD_FILE));
+        } else {
+            cleanup_diagnostic("maintenance marker unavailable");
+        }
         drop(self.holder.take());
         drop(self.service.take());
     }
@@ -1126,11 +1141,11 @@ fn clean_stale_generation(generation: &str) {
     }
     // The slot was free, so the record a dead holder left behind is
     // residue — erase it under the marker.
-    let _ = fs::remove_file(root.join(HOLDER_RECORD_FILE));
+    remove_residue_file(&root.join(HOLDER_RECORD_FILE));
     if current().is_some_and(|value| value.generation == generation)
         && let Ok(path) = transport::discovery_path_read_only()
     {
-        let _ = fs::remove_file(path);
+        remove_residue_file(&path);
     }
 }
 

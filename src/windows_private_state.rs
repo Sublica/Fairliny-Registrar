@@ -276,6 +276,8 @@ mod os {
             let mut world = [0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(4)];
             let mut world_size = SECURITY_MAX_SID_SIZE;
             let world_sid = world.as_mut_ptr().cast();
+            // SAFETY: world has aligned SECURITY_MAX_SID_SIZE storage. Both SIDs
+            // and the sized ACL backing allocation live through the synchronous call.
             unsafe {
                 assert_ne!(
                     CreateWellKnownSid(WinWorldSid, null_mut(), world_sid, &mut world_size),
@@ -327,6 +329,8 @@ mod os {
             assert!(validate(&file).is_err());
             harden(&file).unwrap();
             validate(&file).unwrap();
+            // SAFETY: checked_path supplied a live wide NUL-terminated path.
+            // The null DACL is intentional for this isolated validation fixture.
             unsafe {
                 assert_eq!(
                     SetNamedSecurityInfoW(

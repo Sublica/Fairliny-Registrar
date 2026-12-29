@@ -203,6 +203,11 @@ fn reject_links(path: &Path) -> Result<()> {
     Ok(())
 }
 #[cfg(unix)]
+fn current_euid() -> u32 {
+    // SAFETY: geteuid takes no pointers and returns the process effective UID.
+    unsafe { libc::geteuid() }
+}
+#[cfg(unix)]
 fn private_metadata(path: &Path, directory: bool) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let metadata = fs::symlink_metadata(path)?;
@@ -212,7 +217,7 @@ fn private_metadata(path: &Path, directory: bool) -> Result<()> {
         } else {
             !metadata.is_file()
         })
-        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.uid() != current_euid()
         || metadata.mode() & 0o077 != 0
     {
         return Err(anyhow!("mcp_state_unsafe"));
@@ -244,7 +249,7 @@ pub fn ensure_private_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if fs::symlink_metadata(path)?.uid() != unsafe { libc::geteuid() } {
+        if fs::symlink_metadata(path)?.uid() != current_euid() {
             return Err(anyhow!("mcp_state_unsafe"));
         }
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
@@ -255,7 +260,7 @@ pub fn ensure_private_dir(path: &Path) -> Result<()> {
 }
 pub fn read_existing_private_text_bounded(path: &Path, limit: usize) -> Result<Option<String>> {
     reject_links(path)?;
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(None);
     }
     private_metadata(path, false)?;
@@ -276,7 +281,7 @@ pub fn read_existing_private_text_bounded(path: &Path, limit: usize) -> Result<O
         let metadata = file.metadata()?;
         let named = fs::symlink_metadata(path)?;
         if !metadata.is_file()
-            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.uid() != current_euid()
             || metadata.mode() & 0o077 != 0
             || metadata.dev() != named.dev()
             || metadata.ino() != named.ino()
@@ -285,7 +290,8 @@ pub fn read_existing_private_text_bounded(path: &Path, limit: usize) -> Result<O
         }
     }
     let mut text = String::new();
-    file.take(limit as u64 + 1).read_to_string(&mut text)?;
+    file.take(u64::try_from(limit)?.saturating_add(1))
+        .read_to_string(&mut text)?;
     if text.len() > limit {
         return Err(anyhow!("mcp_state_invalid"));
     }
@@ -316,9 +322,29 @@ pub fn atomic_write_private_text_bounded(path: &Path, text: &str, limit: usize) 
         Ok(())
     })();
     if result.is_err() {
-        let _ = fs::remove_file(temporary);
+        crate::lifecycle::remove_residue_file(&temporary);
     }
     result
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn maximum_sentinel_budget_does_not_wrap() {
+    let dir = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("flr-budget-{}", uuid::Uuid::new_v4()));
+    ensure_private_dir(&dir).unwrap();
+    let path = dir.join("state");
+    atomic_write_private_text_bounded(&path, "value", 5).unwrap();
+    assert_eq!(
+        read_existing_private_text_bounded(&path, usize::MAX)
+            .unwrap()
+            .as_deref(),
+        Some("value")
+    );
+    assert!(read_existing_private_text_bounded(&path, 4).is_err());
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(any(unix, windows))]
